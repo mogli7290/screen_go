@@ -298,11 +298,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             MotionEvent.ACTION_CANCEL -> 3
             else -> 1
         }
-        val tool = if (event.getToolType(primaryId) == MotionEvent.TOOL_TYPE_STYLUS) 1 else 0
+        val tool = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) 1 else 0
         val now = System.currentTimeMillis()
         val dt = ((now - lastMoveTs) * 1000).toInt().coerceIn(0, 65535)
         lastMoveTs = now
-        val pressure = (event.getPressure(primaryId) * 65535).toInt().coerceIn(0, 65535)
+        val pressure = (event.getPressure(0) * 65535).toInt().coerceIn(0, 65535)
 
         // Only send cursor movement for single finger
         if (pointerCount < 2) {
