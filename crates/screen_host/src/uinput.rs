@@ -41,7 +41,6 @@ const UI_SET_EVBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 100, 4);
 const UI_SET_KEYBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 101, 4);
 const UI_SET_ABSBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 103, 4);
 const UI_SET_RELBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 102, 4);
-const UI_SET_PROPBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 110, 4);
 
 const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
@@ -59,7 +58,6 @@ const BTN_LEFT: u16 = 0x110;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const ABS_PRESSURE: u16 = 0x18;
-const INPUT_PROP_DIRECT: libc_int = 0x01;
 const BUS_USB: u16 = 0x03;
 
 #[repr(C)]
