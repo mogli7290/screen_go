@@ -13,7 +13,7 @@ fn print_usage() {
     println!("Usage:");
     println!("  screen_host probe");
     println!("  screen_host serve [--bind ADDR] [--width W] [--height H] [--fps N] [--uinput] [--max-frames N]");
-    println!("  screen_host web   [--bind ADDR] [--capture mirror|extend|test] [--codec h264|jpeg] [--width W] [--height H] [--fps N] [--quality Q] [--uinput]");
+    println!("  screen_host web   [--bind ADDR] [--capture wlr|mirror|grim|extend|test] [--codec h264|jpeg] [--width W] [--height H] [--fps N] [--quality Q] [--uinput]");
 }
 
 fn main() {

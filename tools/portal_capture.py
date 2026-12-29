@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Low-latency PipeWire Wayland screen capture bridge for screen_go.
+"""Low-latency Wayland screen capture bridge for screen_go.
 
 Modes:
-  --mode mirror : xdg-desktop-portal ScreenCast with persisted restore_token
+  --mode wlr    : Persistent native C wlr-screencopy daemon (fast, single monitor, zero crashes)
+  --mode mirror : xdg-desktop-portal ScreenCast (PipeWire SHM) -> auto-fallback to wlr/grim
+  --mode grim   : Direct wlr-screencopy via `grim` fallback
   --mode extend : GNOME Mutter CreateVirtualMonitor (not available on niri)
   --mode test   : GStreamer videotestsrc (no portal dialog, instant USB test)
 
 Codecs:
   --codec h264  : Zero-latency libx264 (ultrafast, baseline, 0 B-frames) -> WebCodecs HW decode
-  --codec jpeg  : Intel QuickSync qsvjpegenc (fallback: jpegenc idct-method=ifast)
+  --codec jpeg  : Intel QuickSync qsvjpegenc (fallback: jpegenc idct-method=ifast / grim jpeg)
 
 Wire format to stdout:
   [u32 LE payload_len][u8 kind][payload bytes]
@@ -16,13 +18,17 @@ Wire format to stdout:
 """
 
 import argparse
+import faulthandler
 import os
 import select
+import shutil
 import struct
 import subprocess
 import sys
 import time
 import gi
+
+faulthandler.enable()
 
 gi.require_version("Gio", "2.0")
 gi.require_version("Gst", "1.0")
@@ -81,7 +87,7 @@ def write_packet(out_fd, kind: int, data: bytes) -> None:
     out_fd.flush()
 
 
-def spawn_x264(width: int, height: int, fps: int, crf: int) -> subprocess.Popen:
+def spawn_x264(width: int, height: int, fps: int, crf: int, pix_fmt: str = "yuv420p") -> subprocess.Popen:
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -90,13 +96,17 @@ def spawn_x264(width: int, height: int, fps: int, crf: int) -> subprocess.Popen:
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "yuv420p",
+        pix_fmt,
         "-s",
         f"{width}x{height}",
         "-r",
         str(fps),
         "-i",
         "pipe:0",
+    ]
+    if pix_fmt != "yuv420p":
+        cmd += ["-vf", "format=yuv420p"]
+    cmd += [
         "-c:v",
         "libx264",
         "-preset",
@@ -147,6 +157,319 @@ def read_x264_au(proc: subprocess.Popen, first_frame: bool) -> bytes:
     return b"".join(chunks)
 
 
+def parse_ppm(buf: bytes) -> tuple[int, int, bytes] | None:
+    """Parse binary P6 PPM image into (width, height, rgb24_bytes)."""
+    if not buf.startswith(b"P6"):
+        return None
+    i = 2
+    n = len(buf)
+    tokens: list[bytes] = []
+    while len(tokens) < 3 and i < n:
+        # Skip whitespace and comments
+        while i < n and buf[i] in b" \t\r\n":
+            i += 1
+        if i < n and buf[i] == ord("#"):
+            while i < n and buf[i] != ord("\n"):
+                i += 1
+            continue
+        start = i
+        while i < n and buf[i] not in b" \t\r\n#":
+            i += 1
+        if i > start:
+            tokens.append(buf[start:i])
+    if len(tokens) < 3 or i >= n:
+        return None
+    # Exactly one whitespace byte separates maxval from raw RGB pixels.
+    i += 1
+    w = int(tokens[0])
+    h = int(tokens[1])
+    expected = w * h * 3
+    if len(buf) - i < expected:
+        return None
+    return w, h, buf[i : i + expected]
+
+
+def find_wlr_capture() -> str | None:
+    for c in ("target/release/wlr_capture", "../target/release/wlr_capture"):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return shutil.which("wlr_capture")
+
+
+def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str) -> bool:
+    """Zero-subprocess persistent wlr-screencopy -> direct pipe to ffmpeg (0 Python pixel copies)."""
+    bin_path = find_wlr_capture()
+    if not bin_path:
+        log("wlr_capture binary not found, falling back to grim")
+        return run_grim_capture(width, height, fps, quality, codec)
+
+    wlr_cmd = [bin_path, "--fps", str(fps)]
+    wlr = subprocess.Popen(wlr_cmd, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0)
+    try:
+        hdr_line = wlr.stdout.readline().decode("ascii", errors="replace").strip()
+        if not hdr_line:
+            log("wlr_capture exited before sending stream header")
+            return False
+        parts = hdr_line.split()
+        src_w, src_h, stride = int(parts[0]), int(parts[1]), int(parts[2])
+        pix_fmt = parts[3]
+        raw_w = stride // 4
+        if raw_w < src_w:
+            log(f"unexpected stride={stride} for width={src_w}")
+            return False
+
+        # Build fast filter chain: crop padding if any -> fast_bilinear downscale -> yuv420p.
+        filters = []
+        if raw_w != src_w:
+            filters.append(f"crop={src_w}:{src_h}:0:0")
+        target_w = min(width, src_w) & ~1
+        if target_w < src_w:
+            filters.append(f"scale={target_w}:-2:flags=fast_bilinear")
+        elif (src_w & 1) or (src_h & 1):
+            filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        filters.append("format=nv12" if codec == "jpeg" else "format=yuv420p")
+        vf = ",".join(filters)
+
+        if codec == "jpeg":
+            qv = max(2, min(31, int(round(31 - (quality * 0.25)))))
+            ff_cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", pix_fmt,
+                "-s", f"{raw_w}x{src_h}", "-r", str(fps), "-i", "pipe:0",
+                "-vf", vf,
+                "-c:v", "mjpeg", "-q:v", str(qv),
+                "-flush_packets", "1", "-f", "mjpeg", "pipe:1",
+            ]
+        else:
+            crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
+            ff_cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", pix_fmt,
+                "-s", f"{raw_w}x{src_h}", "-r", str(fps), "-i", "pipe:0",
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-profile:v", "baseline", "-level", "4.0",
+                "-threads", "2", "-bf", "0", "-g", "60",
+                "-x264-params", "repeat-headers=1:scenecut=0:rc-lookahead=0:sync-lookahead=0:slices=1",
+                "-crf", str(crf), "-maxrate", "6M", "-bufsize", "1M",
+                "-flush_packets", "1", "-f", "h264", "pipe:1",
+            ]
+
+        log(f"wlr ({codec}): {src_w}x{src_h} ({pix_fmt}) -> {vf}")
+        # Pipe wlr_capture stdout DIRECTLY to ffmpeg stdin (zero Python pixel copy!).
+        enc = subprocess.Popen(
+            ff_cmd, stdin=wlr.stdout, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0
+        )
+        # Allow wlr_capture to receive SIGPIPE if ffmpeg exits.
+        wlr.stdout.close()
+
+        out_fd = sys.stdout.buffer
+        enc_fd = enc.stdout.fileno()
+        got_any = False
+        stat_t0 = time.monotonic()
+        stat_frames = 0
+        stat_bytes = 0
+
+        if codec == "jpeg":
+            buf = bytearray()
+            while True:
+                chunk = os.read(enc_fd, 65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while True:
+                    soi = buf.find(b"\xff\xd8")
+                    if soi < 0:
+                        buf.clear()
+                        break
+                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if eoi < 0:
+                        if soi > 0:
+                            del buf[:soi]
+                        break
+                    frame = bytes(buf[soi : eoi + 2])
+                    del buf[: eoi + 2]
+                    write_packet(out_fd, KIND_JPEG, frame)
+                    got_any = True
+                    stat_frames += 1
+                    stat_bytes += len(frame)
+                    now = time.monotonic()
+                    if now - stat_t0 >= 2.0 and stat_frames > 0:
+                        dt = now - stat_t0
+                        mbps = (stat_bytes * 8) / (dt * 1_000_000)
+                        avg_kb = (stat_bytes / stat_frames) / 1024.0
+                        log(f"wlr jpeg: {stat_frames / dt:.1f} fps | {avg_kb:.1f} KB/frame | {mbps:.2f} Mbps")
+                        stat_t0 = now
+                        stat_frames = 0
+                        stat_bytes = 0
+        else:
+            # Read complete Access Units directly from ffmpeg H.264 stream (low-latency drain).
+            pending = bytearray()
+            while True:
+                r, _, _ = select.select([enc_fd], [], [], 0.05)
+                if r:
+                    chunk = os.read(enc_fd, 262144)
+                    if not chunk:
+                        break
+                    pending.extend(chunk)
+                    # Drain any immediately buffered bytes of the same frame.
+                    while True:
+                        r2, _, _ = select.select([enc_fd], [], [], 0.001)
+                        if not r2:
+                            break
+                        more = os.read(enc_fd, 262144)
+                        if not more:
+                            break
+                        pending.extend(more)
+                    au = bytes(pending)
+                    pending.clear()
+                    kind = KIND_H264_IDR if is_h264_idr(au) else KIND_H264_P
+                    write_packet(out_fd, kind, au)
+                    got_any = True
+                    stat_frames += 1
+                    stat_bytes += len(au)
+
+                now = time.monotonic()
+                if now - stat_t0 >= 2.0 and stat_frames > 0:
+                    dt = now - stat_t0
+                    mbps = (stat_bytes * 8) / (dt * 1_000_000)
+                    avg_kb = (stat_bytes / stat_frames) / 1024.0
+                    log(f"wlr h264: {stat_frames / dt:.1f} fps | {avg_kb:.1f} KB/frame | {mbps:.2f} Mbps")
+                    stat_t0 = now
+                    stat_frames = 0
+                    stat_bytes = 0
+
+        enc.terminate()
+        try:
+            enc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            enc.kill()
+        return got_any
+    except (BrokenPipeError, KeyboardInterrupt):
+        return True
+    finally:
+        wlr.terminate()
+        try:
+            wlr.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            wlr.kill()
+
+
+def run_grim_capture(width: int, height: int, fps: int, quality: int, codec: str) -> bool:
+    """Zero-crash wlr-screencopy capture via `grim` (works reliably on niri)."""
+    if not shutil.which("grim"):
+        log("grim not found")
+        return False
+
+    out_fd = sys.stdout.buffer
+    # Keep even dimensions and reasonable scale for a 2-core i7-6600U.
+    scale = max(0.3, min(1.0, width / 1920.0))
+    log(f"grim ({codec}) starting: scale={scale:.3f}, target_fps={fps}")
+
+    enc = None
+    enc_w = 0
+    enc_h = 0
+    crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
+    min_interval = 1.0 / max(1, fps)
+    stat_t0 = time.monotonic()
+    stat_frames = 0
+    stat_bytes = 0
+    first_frame = True
+    got_any = False
+
+    try:
+        while True:
+            t0 = time.monotonic()
+            if codec == "jpeg":
+                res = subprocess.run(
+                    ["grim", "-c", "-s", f"{scale:.3f}", "-t", "jpeg", "-q", str(quality), "-"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+                if res.returncode != 0 or not res.stdout:
+                    log(f"grim jpeg exited with rc={res.returncode}")
+                    return got_any
+                write_packet(out_fd, KIND_JPEG, res.stdout)
+                got_any = True
+                stat_frames += 1
+                stat_bytes += len(res.stdout)
+            else:
+                res = subprocess.run(
+                    ["grim", "-c", "-s", f"{scale:.3f}", "-t", "ppm", "-"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+                if res.returncode != 0 or not res.stdout:
+                    log(f"grim ppm exited with rc={res.returncode}")
+                    return got_any
+                parsed = parse_ppm(res.stdout)
+                if parsed is None:
+                    log("grim returned invalid PPM frame")
+                    continue
+                w, h, rgb = parsed
+                # libx264 yuv420p requires even width/height.
+                ew, eh = w & ~1, h & ~1
+                if ew != w or eh != h:
+                    # Trim odd bottom row or right pixel cleanly.
+                    trimmed = bytearray(ew * eh * 3)
+                    row_in = w * 3
+                    row_out = ew * 3
+                    for r in range(eh):
+                        trimmed[r * row_out : (r + 1) * row_out] = rgb[r * row_in : r * row_in + row_out]
+                    rgb = bytes(trimmed)
+                if enc is None or ew != enc_w or eh != enc_h:
+                    if enc is not None:
+                        try:
+                            enc.stdin.close()
+                        except OSError:
+                            pass
+                        enc.terminate()
+                        enc.wait(timeout=1.0)
+                    enc_w, enc_h = ew, eh
+                    first_frame = True
+                    log(f"grim h264 encoder started: {enc_w}x{enc_h} crf={crf}")
+                    enc = spawn_x264(enc_w, enc_h, fps, crf, pix_fmt="rgb24")
+
+                enc.stdin.write(rgb)
+                enc.stdin.flush()
+                au = read_x264_au(enc, first_frame)
+                first_frame = False
+                if au:
+                    kind = KIND_H264_IDR if is_h264_idr(au) else KIND_H264_P
+                    write_packet(out_fd, kind, au)
+                    got_any = True
+                    stat_frames += 1
+                    stat_bytes += len(au)
+
+            now = time.monotonic()
+            if now - stat_t0 >= 2.0 and stat_frames > 0:
+                dt = now - stat_t0
+                mbps = (stat_bytes * 8) / (dt * 1_000_000)
+                avg_kb = (stat_bytes / stat_frames) / 1024.0
+                log(f"grim {codec}: {stat_frames / dt:.1f} fps | {avg_kb:.1f} KB/frame | {mbps:.2f} Mbps")
+                stat_t0 = now
+                stat_frames = 0
+                stat_bytes = 0
+
+            elapsed = time.monotonic() - t0
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+    except (BrokenPipeError, KeyboardInterrupt):
+        return True
+    finally:
+        if enc is not None:
+            try:
+                enc.stdin.close()
+            except OSError:
+                pass
+            enc.terminate()
+            try:
+                enc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                enc.kill()
+    return got_any
+
+
 def run_gst_h264(pipeline_str: str, width: int, height: int, fps: int, crf: int) -> bool:
     Gst.init(None)
     log(f"pipeline (h264): {pipeline_str}")
@@ -161,30 +484,43 @@ def run_gst_h264(pipeline_str: str, width: int, height: int, fps: int, crf: int)
     got_any = False
     first_frame = True
     stat_t0 = time.monotonic()
+    last_emit = 0.0
+    min_interval = 1.0 / max(1, fps)
     stat_frames = 0
     stat_bytes = 0
+    expected_size = width * height * 3 // 2
 
     try:
         while True:
             sample = appsink.try_pull_sample(Gst.SECOND // 4)
             if sample is not None:
-                buf = sample.get_buffer()
-                ok, mapinfo = buf.map(Gst.MapFlags.READ)
-                if ok:
-                    try:
-                        enc.stdin.write(mapinfo.data)
-                        enc.stdin.flush()
-                    finally:
-                        buf.unmap(mapinfo)
+                now = time.monotonic()
+                if not first_frame and (now - last_emit) < min_interval * 0.85:
+                    pass
+                else:
+                    buf = sample.get_buffer()
+                    ok, mapinfo = buf.map(Gst.MapFlags.READ)
+                    if ok:
+                        raw_len = len(mapinfo.data)
+                        if raw_len == expected_size:
+                            try:
+                                enc.stdin.write(mapinfo.data)
+                                enc.stdin.flush()
+                            finally:
+                                buf.unmap(mapinfo)
 
-                    au = read_x264_au(enc, first_frame)
-                    first_frame = False
-                    if au:
-                        kind = KIND_H264_IDR if is_h264_idr(au) else KIND_H264_P
-                        write_packet(out_fd, kind, au)
-                        got_any = True
-                        stat_frames += 1
-                        stat_bytes += len(au)
+                            au = read_x264_au(enc, first_frame)
+                            first_frame = False
+                            last_emit = now
+                            if au:
+                                kind = KIND_H264_IDR if is_h264_idr(au) else KIND_H264_P
+                                write_packet(out_fd, kind, au)
+                                got_any = True
+                                stat_frames += 1
+                                stat_bytes += len(au)
+                        else:
+                            buf.unmap(mapinfo)
+                            log(f"unexpected I420 frame size: {raw_len} != {expected_size}")
 
             now = time.monotonic()
             if now - stat_t0 >= 2.0 and stat_frames > 0:
@@ -264,6 +600,8 @@ def run_gst_jpeg(pipeline_str: str) -> bool:
                 if msg.type == Gst.MessageType.ERROR:
                     err, dbg = msg.parse_error()
                     log(f"gst error: {err} ({dbg})")
+                elif msg.type == Gst.MessageType.EOS:
+                    log("gst EOS")
                 break
     except (BrokenPipeError, KeyboardInterrupt):
         return True
@@ -272,62 +610,76 @@ def run_gst_jpeg(pipeline_str: str) -> bool:
     return got_any
 
 
-def make_common_prefix(width: int, height: int, fps: int, use_gl: bool, fmt: str) -> str:
-    if use_gl:
-        # `glupload` accepts BOTH memory:DMABuf (niri/Intel) AND plain system memory
-        # without forcing a retry that tears down the PipeWire fd.
-        pre = "! glupload ! glcolorconvert ! gldownload "
-    else:
-        pre = "! video/x-raw "
+def build_source(is_pipewire: bool, node_id: int | None, pw_fd: int | None) -> tuple[str, int | None]:
+    if not is_pipewire:
+        return "videotestsrc is-live=true pattern=smpte", None
+    if pw_fd is not None:
+        dup_fd = os.dup(pw_fd)
+        os.set_inheritable(dup_fd, True)
+        # Never use libgstgl (crashes on Fedora 44 + niri XR24 DMABuf).
+        return (
+            f"pipewiresrc fd={dup_fd} path={node_id} do-timestamp=true keepalive-time=100",
+            dup_fd,
+        )
     return (
-        f"{pre}"
-        f"! queue max-size-buffers=1 leaky=downstream "
-        f"! videorate drop-only=true skip-to-first=true max-rate={fps} "
-        f"! videoconvert "
-        f"! videoscale add-borders=true method=1 "
-        f"! video/x-raw,format={fmt},width={width},height={height} "
+        f"pipewiresrc path={node_id} do-timestamp=true keepalive-time=100",
+        None,
     )
 
 
 def run_capture(
-    src_prefix: str, width: int, height: int, fps: int, quality: int, codec: str
+    is_pipewire: bool,
+    node_id: int | None,
+    pw_fd: int | None,
+    width: int,
+    height: int,
+    fps: int,
+    quality: int,
+    codec: str,
 ) -> None:
-    # Try the unified GL path first (handles niri DMA-BUF AND SHM on first try
-    # without closing the portal PipeWire fd on a failed negotiation).
-    if codec == "h264":
-        crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
-        for use_gl in (True, False):
-            common = make_common_prefix(width, height, fps, use_gl, "I420")
+    src, dup_fd = build_source(is_pipewire, node_id, pw_fd)
+    ok = False
+    try:
+        if codec == "h264":
+            crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
             pipe = (
-                f"{src_prefix} {common}"
+                f"{src} ! video/x-raw "
+                f"! queue max-size-buffers=1 leaky=downstream "
+                f"! videoconvert ! videoscale add-borders=true "
+                f"! video/x-raw,format=I420,width={width},height={height} "
                 f"! appsink name=out emit-signals=false max-buffers=1 drop=true sync=false"
             )
-            if run_gst_h264(pipe, width, height, fps, crf):
-                return
-            if use_gl:
-                log("retrying without GL upload...")
-        return
+            ok = run_gst_h264(pipe, width, height, fps, crf)
+        else:
+            pipe_qsv = (
+                f"{src} ! video/x-raw "
+                f"! queue max-size-buffers=1 leaky=downstream "
+                f"! videoconvert ! videoscale add-borders=true "
+                f"! video/x-raw,format=NV12,width={width},height={height} "
+                f"! qsvjpegenc quality={quality} "
+                f"! appsink name=out emit-signals=false max-buffers=1 drop=true sync=false"
+            )
+            ok = run_gst_jpeg(pipe_qsv)
+            if not ok:
+                pipe_sw = (
+                    f"{src} ! video/x-raw "
+                    f"! queue max-size-buffers=1 leaky=downstream "
+                    f"! videoconvert ! videoscale add-borders=true "
+                    f"! video/x-raw,format=I420,width={width},height={height} "
+                    f"! jpegenc quality={quality} idct-method=ifast "
+                    f"! appsink name=out emit-signals=false max-buffers=1 drop=true sync=false"
+                )
+                ok = run_gst_jpeg(pipe_sw)
+    finally:
+        if dup_fd is not None:
+            try:
+                os.close(dup_fd)
+            except OSError:
+                pass
 
-    # JPEG mode: try Intel QuickSync hardware JPEG first, then fast SW jpegenc.
-    for use_gl in (True, False):
-        common_qsv = make_common_prefix(width, height, fps, use_gl, "NV12")
-        pipe_qsv = (
-            f"{src_prefix} {common_qsv}"
-            f"! qsvjpegenc quality={quality} "
-            f"! appsink name=out emit-signals=false max-buffers=1 drop=true sync=false"
-        )
-        if run_gst_jpeg(pipe_qsv):
-            return
-        common_sw = make_common_prefix(width, height, fps, use_gl, "I420")
-        pipe_sw = (
-            f"{src_prefix} {common_sw}"
-            f"! jpegenc quality={quality} idct-method=ifast "
-            f"! appsink name=out emit-signals=false max-buffers=1 drop=true sync=false"
-        )
-        if run_gst_jpeg(pipe_sw):
-            return
-        if use_gl:
-            log("retrying JPEG without GL upload...")
+    if not ok and is_pipewire:
+        log("PipeWire SHM unavailable on this compositor; falling back to wlr_capture...")
+        run_wlr_capture(width, height, fps, quality, codec)
 
 
 def portal_mirror(width: int, height: int, fps: int, quality: int, codec: str) -> None:
@@ -439,22 +791,14 @@ def portal_mirror(width: int, height: int, fps: int, quality: int, codec: str) -
     os.set_inheritable(pw_fd, True)
     log(f"portal stream ready: node_id={node_id} fd={pw_fd} codec={codec}")
 
-    run_capture(
-        f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=100",
-        width,
-        height,
-        fps,
-        quality,
-        codec,
-    )
+    run_capture(True, node_id, pw_fd, width, height, fps, quality, codec)
 
 
 def mutter_extend(width: int, height: int, fps: int, quality: int, codec: str) -> None:
     if os.environ.get("NIRI_SOCKET"):
         log(
             "niri does not expose org.gnome.Mutter.ScreenCast (RecordVirtual). "
-            "Use --mode mirror on niri (with `niri msg action set-dynamic-cast-window` "
-            "or a dummy HDMI plug / vkms virtual output for true extended display)."
+            "Use --mode grim or --mode mirror on niri (or a dummy HDMI plug for true extended display)."
         )
         sys.exit(2)
 
@@ -518,19 +862,12 @@ def mutter_extend(width: int, height: int, fps: int, quality: int, codec: str) -
     node_id = node_box["node_id"]
     log(f"virtual monitor created: node_id={node_id} codec={codec}")
 
-    run_capture(
-        f"pipewiresrc path={node_id} do-timestamp=true keepalive-time=100",
-        width,
-        height,
-        fps,
-        quality,
-        codec,
-    )
+    run_capture(True, node_id, None, width, height, fps, quality, codec)
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", choices=["mirror", "extend", "test"], default="test")
+    p.add_argument("--mode", choices=["wlr", "mirror", "grim", "extend", "test"], default="wlr")
     p.add_argument("--codec", choices=["h264", "jpeg"], default="h264")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=800)
@@ -540,13 +877,19 @@ def main() -> None:
 
     if args.mode == "test":
         run_capture(
-            "videotestsrc is-live=true pattern=smpte",
+            False,
+            None,
+            None,
             args.width,
             args.height,
             args.fps,
             args.quality,
             args.codec,
         )
+    elif args.mode == "wlr":
+        run_wlr_capture(args.width, args.height, args.fps, args.quality, args.codec)
+    elif args.mode == "grim":
+        run_grim_capture(args.width, args.height, args.fps, args.quality, args.codec)
     elif args.mode == "mirror":
         portal_mirror(args.width, args.height, args.fps, args.quality, args.codec)
     elif args.mode == "extend":

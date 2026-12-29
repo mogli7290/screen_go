@@ -89,10 +89,17 @@ pub fn run_web(cfg: WebConfig) -> io::Result<()> {
         .take()
         .ok_or_else(|| io::Error::other("capture stdout missing"))?;
 
+    let child_arc = Arc::new(Mutex::new(child));
+    let cap_child = Arc::clone(&child_arc);
     let cap_state = Arc::clone(&state);
     thread::spawn(move || {
         if let Err(e) = capture_reader(stdout, cap_state) {
             eprintln!("capture stream ended: {e}");
+        }
+        if let Ok(mut ch) = cap_child.lock() {
+            if let Ok(status) = ch.wait() {
+                eprintln!("capture process exited: {status}");
+            }
         }
     });
 
@@ -110,8 +117,10 @@ pub fn run_web(cfg: WebConfig) -> io::Result<()> {
     );
 
     let result = accept_loop(&listener, &state);
-    let _ = child.kill();
-    let _ = child.wait();
+    if let Ok(mut ch) = child_arc.lock() {
+        let _ = ch.kill();
+        let _ = ch.wait();
+    }
     result
 }
 

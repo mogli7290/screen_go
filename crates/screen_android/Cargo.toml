@@ -1,0 +1,15 @@
+[package]
+name = "screen_android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[lib]
+name = "screen_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+screen_proto = { path = "../screen_proto" }
+jni = "0.21"

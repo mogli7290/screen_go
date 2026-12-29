@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:-mirror}"
+if [[ -n "${1:-}" ]]; then
+  MODE="$1"
+elif [[ -n "${NIRI_SOCKET:-}" ]]; then
+  MODE="wlr"
+else
+  MODE="mirror"
+fi
+
 CODEC="${CODEC:-h264}"
 PORT="${PORT:-7777}"
 WIDTH="${WIDTH:-1280}"
@@ -14,6 +21,14 @@ cd "$(dirname "$0")/.."
 if [[ ! -x target/release/screen_host ]]; then
   echo "Building screen_host (release)..."
   cargo build --release --offline
+fi
+
+if [[ "$MODE" == "wlr" && ! -x target/release/wlr_capture ]]; then
+  echo "Building wlr_capture (native Wayland screencopy)..."
+  mkdir -p target/release
+  wayland-scanner client-header tools/wlr-screencopy-unstable-v1.xml target/wlr-screencopy-unstable-v1-client-protocol.h
+  wayland-scanner private-code tools/wlr-screencopy-unstable-v1.xml target/wlr-screencopy-unstable-v1-protocol.c
+  gcc -O3 -Itarget tools/wlr_capture.c target/wlr-screencopy-unstable-v1-protocol.c -lwayland-client -o target/release/wlr_capture
 fi
 
 echo "Checking USB tablet..."
