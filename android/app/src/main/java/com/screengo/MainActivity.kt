@@ -17,6 +17,7 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.widget.TextView
+import android.widget.Toast
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
@@ -37,6 +38,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var running = AtomicBoolean(false)
     private var handle: Long = 0
     private var lastMoveTs = System.currentTimeMillis()
+    private var lastScrollX = 0f
+    private var lastScrollY = 0f
+    private var lastFingerCount = 0
 
     private val TAG = "screen_go"
     private var drainThread: Thread? = null
@@ -297,16 +301,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val dt = ((now - lastMoveTs) * 1000).toInt().coerceIn(0, 65535)
         lastMoveTs = now
         val pressure = (event.getPressure(primaryId) * 65535).toInt().coerceIn(0, 65535)
-        NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
 
-        // Multi-touch: detect two-finger scroll
+        // Only send cursor movement for single finger
+        if (pointerCount < 2) {
+            NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+        }
+
+        // Multi-touch: two-finger scroll
         if (pointerCount >= 2) {
-            val dx = xs[1] - xs[0]
-            val dy = ys[1] - ys[0]
-            // Send scroll if fingers moved significantly
-            if (dx * dx + dy * dy > 4.0) {
-                NativeBridge.nativeSendScroll(handle, dx.toInt(), dy.toInt())
+            // Calculate center of the two fingers
+            val centerX = (xs[0] + xs[1]) / 2f
+            val centerY = (ys[0] + ys[1]) / 2f
+            if (lastFingerCount >= 2) {
+                val dx = (centerX - lastScrollX).toInt()
+                val dy = (centerY - lastScrollY).toInt()
+                NativeBridge.nativeSendScroll(handle, dx, dy)
             }
+            lastScrollX = centerX
+            lastScrollY = centerY
+            lastFingerCount = pointerCount
+        } else {
+            lastFingerCount = pointerCount
         }
 
         if (action == 0) surfaceView.requestPointerCapture()

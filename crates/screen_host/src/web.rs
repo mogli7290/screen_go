@@ -318,6 +318,7 @@ fn ws_session(mut stream: TcpStream, state: Arc<SharedState>) -> io::Result<()> 
                             // Scroll: dx and dy are in recv_buf[2] and recv_buf[3]
                             let dx = recv_buf[2] as i8 as i32;
                             let dy = recv_buf[3] as i8 as i32;
+                            println!("scroll received: dx={} dy={}", dx, dy);
                             if let Some(dev) = state.stylus.lock().unwrap().as_mut() {
                                 let _ = dev.scroll(dx, dy);
                             }

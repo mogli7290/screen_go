@@ -49,10 +49,13 @@ const EV_ABS: u16 = 0x03;
 const EV_REL: u16 = 0x02;
 const SYN_REPORT: u16 = 0;
 const REL_WHEEL: u16 = 0x08;
+const REL_X: u16 = 0x00;
+const REL_Y: u16 = 0x01;
 const REL_HWHEEL: u16 = 0x06;
 
 const BTN_TOOL_PEN: u16 = 0x140;
 const BTN_TOUCH: u16 = 0x14a;
+const BTN_LEFT: u16 = 0x110;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const ABS_PRESSURE: u16 = 0x18;
@@ -137,10 +140,13 @@ impl UInputStylus {
 
             check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_TOOL_PEN as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_LEFT as libc_int))?;
 
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_X as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_Y as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_PRESSURE as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_X as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_Y as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_WHEEL as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_HWHEEL as libc_int))?;
 
