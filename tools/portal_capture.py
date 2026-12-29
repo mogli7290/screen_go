@@ -681,6 +681,7 @@ def run_capture(
 
     if not ok and is_pipewire:
         log("PipeWire SHM unavailable on this compositor; falling back to wlr_capture...")
+        output = None
         run_wlr_capture(width, height, fps, quality, codec, output)
 
 

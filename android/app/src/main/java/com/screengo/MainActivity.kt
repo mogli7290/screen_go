@@ -270,27 +270,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!running.get() || handle == 0L) return super.onTouchEvent(event)
 
-        val pointerCount = event.getPointerCount()
-        val ids = mutableListOf<Int>()
-        val xs = mutableListOf<Float>()
-        val ys = mutableListOf<Float>()
-        for (i in 0 until pointerCount) {
-            ids.add(event.getPointerId(i))
-            xs.add(event.getX(i))
-            ys.add(event.getY(i))
-        }
-
-        // Primary pointer (first one) controls cursor movement
-        val primaryId = ids[0]
-        val primaryX = xs[0]
-        val primaryY = ys[0]
         val w = surfaceView.width.toFloat().coerceAtLeast(1f)
         val h = surfaceView.height.toFloat().coerceAtLeast(1f)
-        val nx = (primaryX / w).coerceIn(0f, 1f)
-        val ny = (primaryY / h).coerceIn(0f, 1f)
+        val nx = (event.x / w).coerceIn(0f, 1f)
+        val ny = (event.y / h).coerceIn(0f, 1f)
         val x = (nx * 65535).toInt()
         val y = (ny * 65535).toInt()
-
         val action = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> 0
             MotionEvent.ACTION_MOVE -> 1
@@ -302,46 +287,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val now = System.currentTimeMillis()
         val dt = ((now - lastMoveTs) * 1000).toInt().coerceIn(0, 65535)
         lastMoveTs = now
-        val pressure = (event.getPressure(0) * 65535).toInt().coerceIn(0, 65535)
-
-        // Only send cursor movement for single finger
-        if (pointerCount < 2) {
-            val now = System.currentTimeMillis()
-            val dtInput = now - lastInputTs
-            if (dtInput > 16) {
-                Thread {
-                    NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
-                }.start()
-                lastInputTs = now
-            }
-        }
-
-        // Multi-touch: two-finger scroll
-        if (pointerCount >= 2) {
-            val centerX = (xs[0] + xs[1]) / 2f
-            val centerY = (ys[0] + ys[1]) / 2f
-            if (lastFingerCount >= 2) {
-                val dx = (centerX - lastScrollX).toInt()
-                val dy = (centerY - lastScrollY).toInt()
-                // Only send scroll if moved significantly (prevent flooding)
-                if (dx * dx + dy * dy > 1) {
-                    val now = System.currentTimeMillis()
-                    val dt = now - lastScrollTs
-                    if (dt > 16) {  // max 60 fps
-                        Thread {
-                            NativeBridge.nativeSendScroll(handle, dx, dy)
-                        }.start()
-                        lastScrollTs = now
-                    }
-                }
-            }
-            lastScrollX = centerX
-            lastScrollY = centerY
-            lastFingerCount = pointerCount
-        } else {
-            lastFingerCount = pointerCount
-        }
-
+        val pressure = (event.pressure * 65535).toInt().coerceIn(0, 65535)
+        Thread {
+            NativeBridge.nativeSendInput(handle, event.getPointerId(0), action, tool, 1, x, y, pressure, dt)
+        }.start()
         if (action == 0) surfaceView.requestPointerCapture()
         return true
     }
