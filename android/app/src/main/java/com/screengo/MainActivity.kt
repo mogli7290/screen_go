@@ -309,7 +309,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val now = System.currentTimeMillis()
             val dtInput = now - lastInputTs
             if (dtInput > 16) {
-                NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+                Thread {
+                    NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+                }.start()
                 lastInputTs = now
             }
         }
@@ -326,7 +328,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     val now = System.currentTimeMillis()
                     val dt = now - lastScrollTs
                     if (dt > 16) {  // max 60 fps
-                        NativeBridge.nativeSendScroll(handle, dx, dy)
+                        Thread {
+                            NativeBridge.nativeSendScroll(handle, dx, dy)
+                        }.start()
                         lastScrollTs = now
                     }
                 }
