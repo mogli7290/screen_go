@@ -128,9 +128,9 @@ def spawn_x264(width: int, height: int, fps: int, crf: int, pix_fmt: str = "yuv4
         "-crf",
         str(crf),
         "-maxrate",
-        "10M",
+        "20M",
         "-bufsize",
-        "2M",
+        "4M",
         "-flush_packets",
         "1",
         "-f",
@@ -241,7 +241,7 @@ def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str)
                 "-flush_packets", "1", "-f", "mjpeg", "pipe:1",
             ]
         else:
-            crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
+            crf = max(12, min(24, int(round(24 - (quality * 0.12)))))
             ff_cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", pix_fmt,
@@ -251,7 +251,7 @@ def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str)
                 "-profile:v", "main", "-level", "4.0",
                 "-threads", "2", "-bf", "0", "-g", "60",
                 "-x264-params", "repeat-headers=1:scenecut=0:rc-lookahead=0:sync-lookahead=0:slices=1",
-                "-crf", str(crf), "-maxrate", "10M", "-bufsize", "2M",
+                "-crf", str(crf), "-maxrate", "20M", "-bufsize", "4M",
                 "-flush_packets", "1", "-f", "h264", "pipe:1",
             ]
 
@@ -369,7 +369,7 @@ def run_grim_capture(width: int, height: int, fps: int, quality: int, codec: str
     enc = None
     enc_w = 0
     enc_h = 0
-    crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
+    crf = max(12, min(24, int(round(24 - (quality * 0.12)))))
     min_interval = 1.0 / max(1, fps)
     stat_t0 = time.monotonic()
     stat_frames = 0
@@ -641,7 +641,7 @@ def run_capture(
     ok = False
     try:
         if codec == "h264":
-            crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
+            crf = max(12, min(24, int(round(24 - (quality * 0.12)))))
             pipe = (
                 f"{src} ! video/x-raw "
                 f"! queue max-size-buffers=1 leaky=downstream "

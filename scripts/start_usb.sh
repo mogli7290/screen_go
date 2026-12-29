@@ -14,7 +14,7 @@ PORT="${PORT:-7777}"
 WIDTH="${WIDTH:-1280}"
 HEIGHT="${HEIGHT:-800}"
 FPS="${FPS:-60}"
-QUALITY="${QUALITY:-60}"
+QUALITY="${QUALITY:-85}"
 
 cd "$(dirname "$0")/.."
 
