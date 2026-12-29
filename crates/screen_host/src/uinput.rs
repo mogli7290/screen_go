@@ -266,8 +266,8 @@ impl UInputStylus {
 
     pub fn scroll(&mut self, dx: i32, dy: i32) -> io::Result<()> {
         // Scale pixel deltas to scroll wheel notches (Niri needs larger values)
-        let sx = (dx * 10).clamp(-1270, 1270);
-        let sy = (dy * 10).clamp(-1270, 1270);
+        let sx = (dx * 3).clamp(-127, 127);
+        let sy = (dy * 3).clamp(-127, 127);
         if sx != 0 {
             self.emit(EV_REL, REL_HWHEEL, sx)?;
         }

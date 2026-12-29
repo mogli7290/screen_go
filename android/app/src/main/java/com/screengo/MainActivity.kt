@@ -42,6 +42,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lastScrollY = 0f
     private var lastFingerCount = 0
     private var lastScrollTs = 0L
+    private var lastInputTs = 0L
 
     private val TAG = "screen_go"
     private var drainThread: Thread? = null
@@ -305,7 +306,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         // Only send cursor movement for single finger
         if (pointerCount < 2) {
-            NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+            val now = System.currentTimeMillis()
+            val dtInput = now - lastInputTs
+            if (dtInput > 16) {
+                NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+                lastInputTs = now
+            }
         }
 
         // Multi-touch: two-finger scroll
