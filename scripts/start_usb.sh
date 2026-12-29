@@ -36,8 +36,8 @@ echo "Checking USB tablet..."
 adb devices -l
 adb reverse "tcp:${PORT}" "tcp:${PORT}"
 
-echo "Opening http://127.0.0.1:${PORT} on tablet..."
-adb shell am start -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}" >/dev/null || true
+echo "Launching ScreenGo app on tablet..."
+adb shell am start -n com.screengo/.MainActivity >/dev/null 2>&1 || true
 
 # For extended display on niri, capture the second output (dummy HDMI plug)
 if [[ "$MODE" == "wlr" && -z "$OUTPUT" ]]; then
