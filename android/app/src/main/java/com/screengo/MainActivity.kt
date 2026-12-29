@@ -13,6 +13,9 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.widget.TextView
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -23,6 +26,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var hostEdit: EditText
     private lateinit var connectBtn: Button
     private lateinit var statsText: TextView
+    private lateinit var lowBtn: Button
+    private lateinit var medBtn: Button
+    private lateinit var highBtn: Button
+    private lateinit var prefs: SharedPreferences
+    private val handler = Handler(Looper.getMainLooper())
 
     private var codec: MediaCodec? = null
     private var surfaceReady = AtomicBoolean(false)
@@ -44,6 +52,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         statsText = findViewById(R.id.statsText)
         surfaceView.holder.addCallback(this)
         connectBtn.setOnClickListener { toggleConnect() }
+        lowBtn = findViewById(R.id.lowBtn)
+        medBtn = findViewById(R.id.medBtn)
+        highBtn = findViewById(R.id.highBtn)
+        lowBtn.setOnClickListener { setQuality(50) }
+        medBtn.setOnClickListener { setQuality(75) }
+        highBtn.setOnClickListener { setQuality(90) }
+        prefs = getSharedPreferences("screen_go", MODE_PRIVATE)
+        // Load saved address
+        val saved = prefs.getString("host", "127.0.0.1:7777")
+        if (saved != null) hostEdit.setText(saved)
+        // Auto-connect after 1 second
+        handler.postDelayed({ autoConnect() }, 1000)
+    }
+
+    private fun autoConnect() {
+        if (running.get()) return
+        val hostPort = hostEdit.text.toString().trim()
+        val parts = hostPort.split(":")
+        val host = if (parts.size >= 1) parts[0] else "127.0.0.1"
+        val port = if (parts.size >= 2) parts[1].toIntOrNull() ?: 7777 else 7777
+        prefs.edit().putString("host", hostPort).apply()
+        running.set(true)
+        connectBtn.text = "Disconnect"
+        Thread { runSession(host, port) }.start()
+    }
+
+    private fun setQuality(q: Int) {
+        if (handle != 0L) {
+            NativeBridge.nativeSendControl(handle, 4, q)
+            updateStats("quality set to $q")
+        }
     }
 
     private fun toggleConnect() {
@@ -59,6 +98,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val parts = hostPort.split(":")
         val host = if (parts.size >= 1) parts[0] else "127.0.0.1"
         val port = if (parts.size >= 2) parts[1].toIntOrNull() ?: 7777 else 7777
+        prefs.edit().putString("host", hostPort).apply()
         running.set(true)
         connectBtn.text = "Disconnect"
         Thread { runSession(host, port) }.start()

@@ -48,5 +48,26 @@
             android:textColor="#9FE870"
             android:textSize="12sp"
             android:paddingStart="8dp" />
+
+        <Button
+            android:id="@+id/lowBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Low"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/medBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Med"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/highBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="High"
+            android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

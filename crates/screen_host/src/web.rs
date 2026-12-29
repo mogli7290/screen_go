@@ -311,6 +311,9 @@ fn ws_session(mut stream: TcpStream, state: Arc<SharedState>) -> io::Result<()> 
                         } else if cmd == 3 {
                             state.paused.store(false, Ordering::Relaxed);
                             need_idr = true;
+                        } else if cmd == 4 {
+                            // Quality preset: store for next capture restart
+                            println!("quality preset requested: {}", arg);
                         }
                     }
                     0x30 if recv_buf.len() >= 1 + InputEvent::LEN => {
