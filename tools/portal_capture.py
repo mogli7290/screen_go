@@ -196,7 +196,7 @@ def find_wlr_capture() -> str | None:
     return shutil.which("wlr_capture")
 
 
-def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str) -> bool:
+def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str, output: str | None = None) -> bool:
     """Zero-subprocess persistent wlr-screencopy -> direct pipe to ffmpeg (0 Python pixel copies)."""
     bin_path = find_wlr_capture()
     if not bin_path:
@@ -204,6 +204,8 @@ def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str)
         return run_grim_capture(width, height, fps, quality, codec)
 
     wlr_cmd = [bin_path, "--fps", str(fps)]
+    if output:
+        wlr_cmd += ["--output", output]
     wlr = subprocess.Popen(wlr_cmd, stdout=subprocess.PIPE, stderr=sys.stderr, bufsize=0)
     try:
         hdr_line = wlr.stdout.readline().decode("ascii", errors="replace").strip()
@@ -679,7 +681,7 @@ def run_capture(
 
     if not ok and is_pipewire:
         log("PipeWire SHM unavailable on this compositor; falling back to wlr_capture...")
-        run_wlr_capture(width, height, fps, quality, codec)
+        run_wlr_capture(width, height, fps, quality, codec, output)
 
 
 def portal_mirror(width: int, height: int, fps: int, quality: int, codec: str) -> None:
@@ -873,6 +875,7 @@ def main() -> None:
     p.add_argument("--height", type=int, default=800)
     p.add_argument("--fps", type=int, default=60)
     p.add_argument("--quality", type=int, default=60)
+    p.add_argument("--output", type=str, default=None)
     args = p.parse_args()
 
     if args.mode == "test":
@@ -887,7 +890,7 @@ def main() -> None:
             args.codec,
         )
     elif args.mode == "wlr":
-        run_wlr_capture(args.width, args.height, args.fps, args.quality, args.codec)
+        run_wlr_capture(args.width, args.height, args.fps, args.quality, args.codec, args.output)
     elif args.mode == "grim":
         run_grim_capture(args.width, args.height, args.fps, args.quality, args.codec)
     elif args.mode == "mirror":

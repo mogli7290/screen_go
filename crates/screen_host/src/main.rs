@@ -13,7 +13,7 @@ fn print_usage() {
     println!("Usage:");
     println!("  screen_host probe");
     println!("  screen_host serve [--bind ADDR] [--width W] [--height H] [--fps N] [--uinput] [--max-frames N]");
-    println!("  screen_host web   [--bind ADDR] [--capture wlr|mirror|grim|extend|test] [--codec h264|jpeg] [--width W] [--height H] [--fps N] [--quality Q] [--uinput]");
+    println!("  screen_host web   [--bind ADDR] [--capture wlr|mirror|grim|extend|test] [--codec h264|jpeg] [--width W] [--height H] [--fps N] [--quality Q] [--output NAME] [--uinput]");
 }
 
 fn main() {
@@ -90,6 +90,7 @@ fn main() {
                 quality: 60,
                 codec: "h264".to_string(),
                 capture_mode: "mirror".to_string(),
+                output: None,
                 enable_uinput: false,
             };
 
@@ -129,6 +130,9 @@ fn main() {
                             .expect("missing value for --quality")
                             .parse()
                             .expect("invalid --quality");
+                    }
+                    "--output" => {
+                        cfg.output = Some(args.next().expect("missing value for --output"));
                     }
                     "--uinput" => cfg.enable_uinput = true,
                     other => {

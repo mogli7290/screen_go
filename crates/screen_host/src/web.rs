@@ -34,6 +34,7 @@ pub struct WebConfig {
     pub quality: u8,
     pub codec: String,        // "h264" | "jpeg"
     pub capture_mode: String, // "mirror" | "extend" | "test"
+    pub output: Option<String>, // output name for wlr mode (e.g. "DVI-I-4")
     pub enable_uinput: bool,
 }
 
@@ -105,7 +106,7 @@ pub fn run_web(cfg: WebConfig) -> io::Result<()> {
 
     let listener = TcpListener::bind(&cfg.bind)?;
     println!(
-        "screen_host web listening on http://{} (mode={}, codec={}, {}x{} @ {} fps, q={}, uinput={})",
+        "screen_host web listening on http://{} (mode={}, codec={}, {}x{} @ {} fps, q={}, output={:?}, uinput={})",
         cfg.bind,
         cfg.capture_mode,
         cfg.codec,
@@ -113,6 +114,7 @@ pub fn run_web(cfg: WebConfig) -> io::Result<()> {
         cfg.height,
         cfg.fps,
         cfg.quality,
+        cfg.output,
         cfg.enable_uinput
     );
 
@@ -135,8 +137,8 @@ fn find_capture_script() -> String {
 }
 
 fn spawn_capture(script: &str, cfg: &WebConfig) -> io::Result<Child> {
-    Command::new("python3")
-        .arg(script)
+    let mut cmd = Command::new("python3");
+    cmd.arg(script)
         .arg("--mode")
         .arg(&cfg.capture_mode)
         .arg("--codec")
@@ -148,8 +150,11 @@ fn spawn_capture(script: &str, cfg: &WebConfig) -> io::Result<Child> {
         .arg("--fps")
         .arg(cfg.fps.to_string())
         .arg("--quality")
-        .arg(cfg.quality.to_string())
-        .stdout(Stdio::piped())
+        .arg(cfg.quality.to_string());
+    if let Some(out) = &cfg.output {
+        cmd.arg("--output").arg(out);
+    }
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
 }

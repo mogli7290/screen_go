@@ -15,6 +15,7 @@ WIDTH="${WIDTH:-1280}"
 HEIGHT="${HEIGHT:-800}"
 FPS="${FPS:-60}"
 QUALITY="${QUALITY:-85}"
+OUTPUT="${OUTPUT:-}"
 
 cd "$(dirname "$0")/.."
 
@@ -38,6 +39,17 @@ adb reverse "tcp:${PORT}" "tcp:${PORT}"
 echo "Opening http://127.0.0.1:${PORT} on tablet..."
 adb shell am start -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}" >/dev/null || true
 
+# For extended display on niri, capture the second output (dummy HDMI plug)
+if [[ "$MODE" == "wlr" && -z "$OUTPUT" ]]; then
+  # Detect second output automatically
+  OUTPUT=$(niri msg outputs 2>/dev/null | grep -oE '"[A-Za-z0-9_-]+"' | tr -d '"' | grep -v '^eDP' | head -1 || true)
+fi
+
+OUTPUT_ARGS=()
+if [[ -n "$OUTPUT" ]]; then
+  OUTPUT_ARGS+=(--output "$OUTPUT")
+fi
+
 exec ./target/release/screen_host web \
   --bind "127.0.0.1:${PORT}" \
   --capture "$MODE" \
@@ -46,4 +58,5 @@ exec ./target/release/screen_host web \
   --height "$HEIGHT" \
   --fps "$FPS" \
   --quality "$QUALITY" \
+  "${OUTPUT_ARGS[@]}" \
   --uinput
