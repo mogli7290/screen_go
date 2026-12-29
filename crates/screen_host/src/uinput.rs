@@ -265,13 +265,19 @@ impl UInputStylus {
     }
 
     pub fn scroll(&mut self, dx: i32, dy: i32) -> io::Result<()> {
-        if dx != 0 {
-            self.emit(EV_REL, REL_HWHEEL, dx)?;
+        // Scale pixel deltas to scroll wheel notches (Niri needs larger values)
+        let sx = (dx * 10).clamp(-1270, 1270);
+        let sy = (dy * 10).clamp(-1270, 1270);
+        if sx != 0 {
+            self.emit(EV_REL, REL_HWHEEL, sx)?;
         }
-        if dy != 0 {
-            self.emit(EV_REL, REL_WHEEL, dy)?;
+        if sy != 0 {
+            self.emit(EV_REL, REL_WHEEL, sy)?;
         }
-        self.emit(EV_SYN, SYN_REPORT, 0)
+        if sx != 0 || sy != 0 {
+            self.emit(EV_SYN, SYN_REPORT, 0)?;
+        }
+        Ok(())
     }
 
     #[inline]

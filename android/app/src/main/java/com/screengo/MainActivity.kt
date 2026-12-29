@@ -41,6 +41,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lastScrollX = 0f
     private var lastScrollY = 0f
     private var lastFingerCount = 0
+    private var lastScrollTs = 0L
 
     private val TAG = "screen_go"
     private var drainThread: Thread? = null
@@ -309,13 +310,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         // Multi-touch: two-finger scroll
         if (pointerCount >= 2) {
-            // Calculate center of the two fingers
             val centerX = (xs[0] + xs[1]) / 2f
             val centerY = (ys[0] + ys[1]) / 2f
             if (lastFingerCount >= 2) {
                 val dx = (centerX - lastScrollX).toInt()
                 val dy = (centerY - lastScrollY).toInt()
-                NativeBridge.nativeSendScroll(handle, dx, dy)
+                // Only send scroll if moved significantly (prevent flooding)
+                if (dx * dx + dy * dy > 1) {
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastScrollTs
+                    if (dt > 16) {  // max 60 fps
+                        NativeBridge.nativeSendScroll(handle, dx, dy)
+                        lastScrollTs = now
+                    }
+                }
             }
             lastScrollX = centerX
             lastScrollY = centerY
