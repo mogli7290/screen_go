@@ -47,6 +47,23 @@ pub fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Re
     Ok(())
 }
 
+/// Read exact bytes, retrying on WouldBlock/TimedOut.
+fn read_exact_retry(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
+    let mut pos = 0;
+    while pos < buf.len() {
+        match stream.read(&mut buf[pos..]) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "ws closed")),
+            Ok(n) => pos += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                // Short sleep to avoid busy-waiting
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Read a single WebSocket frame (supports masked client frames).
 /// Returns `Ok(None)` if the read timed out or would block before any byte arrived.
 pub fn read_frame(stream: &mut TcpStream, out: &mut Vec<u8>) -> io::Result<Option<u8>> {
@@ -63,8 +80,13 @@ pub fn read_frame(stream: &mut TcpStream, out: &mut Vec<u8>) -> io::Result<Optio
         Err(e) => return Err(e),
     }
 
-    // Complete remaining frame header/payload with a safe timeout.
-    stream.read_exact(&mut b[1..2])?;
+    // Complete remaining frame header/payload with retry on timeout.
+    if let Err(e) = read_exact_retry(stream, &mut b[1..2]) {
+        if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+            return Ok(None);
+        }
+        return Err(e);
+    }
     let opcode = b[0] & 0x0F;
     let masked = (b[1] & 0x80) != 0;
     let len_code = (b[1] & 0x7F) as usize;
@@ -73,11 +95,21 @@ pub fn read_frame(stream: &mut TcpStream, out: &mut Vec<u8>) -> io::Result<Optio
         len_code
     } else if len_code == 126 {
         let mut ext = [0u8; 2];
-        stream.read_exact(&mut ext)?;
+        if let Err(e) = read_exact_retry(stream, &mut ext) {
+            if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                return Ok(None);
+            }
+            return Err(e);
+        }
         u16::from_be_bytes(ext) as usize
     } else {
         let mut ext = [0u8; 8];
-        stream.read_exact(&mut ext)?;
+        if let Err(e) = read_exact_retry(stream, &mut ext) {
+            if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                return Ok(None);
+            }
+            return Err(e);
+        }
         let n = u64::from_be_bytes(ext);
         if n > 16 * 1024 * 1024 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "ws frame too large"));
@@ -87,12 +119,22 @@ pub fn read_frame(stream: &mut TcpStream, out: &mut Vec<u8>) -> io::Result<Optio
 
     let mut mask = [0u8; 4];
     if masked {
-        stream.read_exact(&mut mask)?;
+        if let Err(e) = read_exact_retry(stream, &mut mask) {
+            if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                return Ok(None);
+            }
+            return Err(e);
+        }
     }
 
     out.resize(payload_len, 0);
     if payload_len > 0 {
-        stream.read_exact(&mut out[..payload_len])?;
+        if let Err(e) = read_exact_retry(stream, &mut out[..payload_len]) {
+            if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                return Ok(None);
+            }
+            return Err(e);
+        }
         if masked {
             for (i, byte) in out.iter_mut().enumerate() {
                 *byte ^= mask[i & 3];
