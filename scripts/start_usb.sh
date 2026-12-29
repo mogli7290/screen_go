@@ -42,7 +42,7 @@ adb shell am start -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}" >
 # For extended display on niri, capture the second output (dummy HDMI plug)
 if [[ "$MODE" == "wlr" && -z "$OUTPUT" ]]; then
   # Detect second output automatically
-  OUTPUT=$(niri msg outputs 2>/dev/null | grep -oE '"[A-Za-z0-9_-]+"' | tr -d '"' | grep -v '^eDP' | head -1 || true)
+  OUTPUT=$(niri msg outputs 2>/dev/null | grep -oE '\((eDP|DVI|HDMI|DP|Virtual|VGA)[^)]*\)' | tr -d '()' | grep -v '^eDP' | head -1 || true)
 fi
 
 OUTPUT_ARGS=()
