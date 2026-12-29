@@ -234,6 +234,31 @@ pub extern "system" fn Java_com_screengo_NativeBridge_nativeSendInput(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_screengo_NativeBridge_nativeSendScroll(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    dx: jint,
+    dy: jint,
+) -> jint {
+    let idx = match client_index(handle) {
+        Some(i) => i,
+        None => return -1,
+    };
+    let mut list = HANDLES.lock().unwrap();
+    let (_, client) = &mut list[idx];
+    // Send as a control packet: cmd=5, arg=0, value encodes dx/dy
+    // dx and dy are small scroll deltas (clamped to i16)
+    let dx_clamped = dx.clamp(-127, 127) as i8 as u8;
+    let dy_clamped = dy.clamp(-127, 127) as i8 as u8;
+    let packet = [0x03u8, 5u8, dx_clamped, dy_clamped];
+    match write_ws_binary(&mut client.stream, &packet) {
+        Ok(_) => 0,
+        Err(_) => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_screengo_NativeBridge_nativeSendControl(
     _env: JNIEnv,
     _class: JClass,

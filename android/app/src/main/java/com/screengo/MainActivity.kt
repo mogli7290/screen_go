@@ -263,13 +263,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!running.get() || handle == 0L) return super.onTouchEvent(event)
-        // Use view dimensions
+
+        val pointerCount = event.getPointerCount()
+        val ids = mutableListOf<Int>()
+        val xs = mutableListOf<Float>()
+        val ys = mutableListOf<Float>()
+        for (i in 0 until pointerCount) {
+            ids.add(event.getPointerId(i))
+            xs.add(event.getX(i))
+            ys.add(event.getY(i))
+        }
+
+        // Primary pointer (first one) controls cursor movement
+        val primaryId = ids[0]
+        val primaryX = xs[0]
+        val primaryY = ys[0]
         val w = surfaceView.width.toFloat().coerceAtLeast(1f)
         val h = surfaceView.height.toFloat().coerceAtLeast(1f)
-        val nx = (event.x / w).coerceIn(0f, 1f)
-        val ny = (event.y / h).coerceIn(0f, 1f)
+        val nx = (primaryX / w).coerceIn(0f, 1f)
+        val ny = (primaryY / h).coerceIn(0f, 1f)
         val x = (nx * 65535).toInt()
         val y = (ny * 65535).toInt()
+
         val action = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> 0
             MotionEvent.ACTION_MOVE -> 1
@@ -277,12 +292,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             MotionEvent.ACTION_CANCEL -> 3
             else -> 1
         }
-        val tool = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) 1 else 0
+        val tool = if (event.getToolType(primaryId) == MotionEvent.TOOL_TYPE_STYLUS) 1 else 0
         val now = System.currentTimeMillis()
         val dt = ((now - lastMoveTs) * 1000).toInt().coerceIn(0, 65535)
         lastMoveTs = now
-        val pressure = (event.pressure * 65535).toInt().coerceIn(0, 65535)
-        NativeBridge.nativeSendInput(handle, event.getPointerId(0), action, tool, 1, x, y, pressure, dt)
+        val pressure = (event.getPressure(primaryId) * 65535).toInt().coerceIn(0, 65535)
+        NativeBridge.nativeSendInput(handle, primaryId, action, tool, 1, x, y, pressure, dt)
+
+        // Multi-touch: detect two-finger scroll
+        if (pointerCount >= 2) {
+            val dx = xs[1] - xs[0]
+            val dy = ys[1] - ys[0]
+            // Send scroll if fingers moved significantly
+            if (dx * dx + dy * dy > 4.0) {
+                NativeBridge.nativeSendScroll(handle, dx.toInt(), dy.toInt())
+            }
+        }
+
         if (action == 0) surfaceView.requestPointerCapture()
         return true
     }

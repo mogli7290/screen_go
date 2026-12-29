@@ -40,12 +40,16 @@ const UI_ABS_SETUP: libc_ulong = ioc(
 const UI_SET_EVBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 100, 4);
 const UI_SET_KEYBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 101, 4);
 const UI_SET_ABSBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 103, 4);
+const UI_SET_RELBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 102, 4);
 const UI_SET_PROPBIT: libc_ulong = ioc(_IOC_WRITE, UINPUT_IOCTL_BASE, 110, 4);
 
 const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
+const EV_REL: u16 = 0x02;
 const SYN_REPORT: u16 = 0;
+const REL_WHEEL: u16 = 0x08;
+const REL_HWHEEL: u16 = 0x06;
 
 const BTN_TOOL_PEN: u16 = 0x140;
 const BTN_TOUCH: u16 = 0x14a;
@@ -128,6 +132,7 @@ impl UInputStylus {
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_SYN as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_KEY as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_ABS as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_REL as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT))?;
 
             check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_TOOL_PEN as libc_int))?;
@@ -136,6 +141,8 @@ impl UInputStylus {
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_X as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_Y as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_ABSBIT, ABS_PRESSURE as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_WHEEL as libc_int))?;
+            check_ioctl(ioctl(fd, UI_SET_RELBIT, REL_HWHEEL as libc_int))?;
 
             let abs_info = InputAbsInfo {
                 value: 0,
@@ -250,6 +257,16 @@ impl UInputStylus {
                 self.emit(EV_KEY, BTN_TOUCH, 0)?;
                 self.emit(EV_KEY, BTN_TOOL_PEN, 0)?;
             }
+        }
+        self.emit(EV_SYN, SYN_REPORT, 0)
+    }
+
+    pub fn scroll(&mut self, dx: i32, dy: i32) -> io::Result<()> {
+        if dx != 0 {
+            self.emit(EV_REL, REL_HWHEEL, dx)?;
+        }
+        if dy != 0 {
+            self.emit(EV_REL, REL_WHEEL, dy)?;
         }
         self.emit(EV_SYN, SYN_REPORT, 0)
     }

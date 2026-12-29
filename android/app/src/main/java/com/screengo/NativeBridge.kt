@@ -18,6 +18,7 @@ object NativeBridge {
         pressure: Int,
         dtUs: Int
     ): Int
+    external fun nativeSendScroll(handle: Long, dx: Int, dy: Int): Int
     external fun nativeSendControl(handle: Long, cmd: Int, arg: Int): Int
     external fun nativeSendPing(handle: Long, tsLow: Int, tsHigh: Int): Int
     external fun nativeClose(handle: Long)
