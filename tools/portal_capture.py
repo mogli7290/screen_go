@@ -110,11 +110,11 @@ def spawn_x264(width: int, height: int, fps: int, crf: int, pix_fmt: str = "yuv4
         "-c:v",
         "libx264",
         "-preset",
-        "ultrafast",
+        "veryfast",
         "-tune",
         "zerolatency",
         "-profile:v",
-        "baseline",
+        "main",
         "-level",
         "4.0",
         "-threads",
@@ -128,9 +128,9 @@ def spawn_x264(width: int, height: int, fps: int, crf: int, pix_fmt: str = "yuv4
         "-crf",
         str(crf),
         "-maxrate",
-        "6M",
+        "10M",
         "-bufsize",
-        "1M",
+        "2M",
         "-flush_packets",
         "1",
         "-f",
@@ -224,7 +224,7 @@ def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str)
             filters.append(f"crop={src_w}:{src_h}:0:0")
         target_w = min(width, src_w) & ~1
         if target_w < src_w:
-            filters.append(f"scale={target_w}:-2:flags=fast_bilinear")
+            filters.append(f"scale={target_w}:-2:flags=bicubic")
         elif (src_w & 1) or (src_h & 1):
             filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
         filters.append("format=nv12" if codec == "jpeg" else "format=yuv420p")
@@ -241,17 +241,17 @@ def run_wlr_capture(width: int, height: int, fps: int, quality: int, codec: str)
                 "-flush_packets", "1", "-f", "mjpeg", "pipe:1",
             ]
         else:
-            crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
+            crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
             ff_cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error",
                 "-f", "rawvideo", "-pix_fmt", pix_fmt,
                 "-s", f"{raw_w}x{src_h}", "-r", str(fps), "-i", "pipe:0",
                 "-vf", vf,
-                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-                "-profile:v", "baseline", "-level", "4.0",
+                "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+                "-profile:v", "main", "-level", "4.0",
                 "-threads", "2", "-bf", "0", "-g", "60",
                 "-x264-params", "repeat-headers=1:scenecut=0:rc-lookahead=0:sync-lookahead=0:slices=1",
-                "-crf", str(crf), "-maxrate", "6M", "-bufsize", "1M",
+                "-crf", str(crf), "-maxrate", "10M", "-bufsize", "2M",
                 "-flush_packets", "1", "-f", "h264", "pipe:1",
             ]
 
@@ -369,7 +369,7 @@ def run_grim_capture(width: int, height: int, fps: int, quality: int, codec: str
     enc = None
     enc_w = 0
     enc_h = 0
-    crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
+    crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
     min_interval = 1.0 / max(1, fps)
     stat_t0 = time.monotonic()
     stat_frames = 0
@@ -641,7 +641,7 @@ def run_capture(
     ok = False
     try:
         if codec == "h264":
-            crf = max(18, min(34, int(round(36 - (quality * 0.16)))))
+            crf = max(16, min(28, int(round(28 - (quality * 0.12)))))
             pipe = (
                 f"{src} ! video/x-raw "
                 f"! queue max-size-buffers=1 leaky=downstream "

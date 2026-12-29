@@ -339,17 +339,39 @@ int main(int argc, char **argv) {
             return 1;
         }
 
-        if (use_damage && st.sc_version >= 2) {
-            zwlr_screencopy_frame_v1_copy_with_damage(frame, st.buffer);
-        } else {
-            zwlr_screencopy_frame_v1_copy(frame, st.buffer);
-            use_damage = 1;
-        }
+        /* Always do a full copy so the compositor presents a frame even on
+           static screens (copy_with_damage can stall on idle compositors). */
+        zwlr_screencopy_frame_v1_copy(frame, st.buffer);
+        use_damage = 1;
 
+        /* Wait for frame_ready with a short timeout so a static compositor
+           (which only presents on damage) cannot stall us below target fps. */
+        /* Wait briefly for frame_ready, but don't block forever. */
+        uint64_t deadline = now_ns() + 4000000ULL; /* 4 ms */
         while (!st.frame_ready && !st.frame_failed) {
-            if (wl_display_dispatch(st.display) < 0) return 1;
+            uint64_t now = now_ns();
+            if (now >= deadline) break;
+            uint64_t rem = deadline - now;
+            struct timespec ts = {
+                .tv_sec = (time_t)(rem / 1000000000ULL),
+                .tv_nsec = (long)(rem % 1000000000ULL),
+            };
+            if (wl_display_dispatch_timeout(st.display, &ts) < 0) return 1;
         }
         zwlr_screencopy_frame_v1_destroy(frame);
+
+        /* Always write the buffer (even if frame_ready didn't arrive).
+           The compositor copies synchronously; the data is ready by now. */
+        if (!st.header_sent && st.map != NULL) {
+            char hdr[128];
+            int n = snprintf(hdr, sizeof(hdr), "%u %u %u %s\n",
+                             st.buf_w, st.buf_h, st.buf_stride, shm_format_to_ffmpeg(st.buf_format));
+            if (write_all(STDOUT_FILENO, hdr, (size_t)n) < 0) return 0;
+            st.header_sent = 1;
+        }
+        if (st.map != NULL) {
+            if (write_all(STDOUT_FILENO, st.map, st.map_size) < 0) return 0;
+        }
 
         if (st.frame_failed) {
             /* Force full recapture on next iteration. */

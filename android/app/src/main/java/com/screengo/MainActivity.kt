@@ -140,9 +140,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 buf.put(data)
                 c.queueInputBuffer(idx, 0, data.size, System.nanoTime() / 1000, 0)
             }
+
         } catch (e: Exception) {
             Log.e(TAG, "feedH264 error: ${e.message}")
         }
+
     }
 
     private fun initCodec(): MediaCodec? {
@@ -150,7 +152,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return try {
             val c = MediaCodec.createDecoderByType("video/avc")
             val format = MediaFormat.createVideoFormat("video/avc", 1280, 800)
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1024 * 1024)
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1024 * 1024)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            try { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) } catch (_: Exception) {}
             c.configure(format, surfaceView.holder.surface, null, 0)
             c.start()
             codec = c
