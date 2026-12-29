@@ -1,0 +1,12 @@
+[package]
+name = "screen_host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "screen_host"
+path = "src/main.rs"
+
+[dependencies]
+screen_proto = { path = "../screen_proto" }

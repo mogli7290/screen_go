@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>screen_go</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000; color: #e8ecf2;
+    font-family: system-ui, -apple-system, sans-serif;
+    touch-action: none;
+  }
+  #stage {
+    position: fixed; inset: 0; display: flex;
+    align-items: center; justify-content: center; background: #000;
+  }
+  canvas {
+    width: 100%; height: 100%; display: block;
+    object-fit: contain; touch-action: none;
+  }
+  #bar {
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+    background: rgba(16, 18, 24, 0.80); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 999px; font-size: 12px; z-index: 10;
+    backdrop-filter: blur(8px);
+  }
+  #bar.hidden { display: none; }
+  #stats { font-variant-numeric: tabular-nums; padding: 0 6px; color: #9fe870; white-space: nowrap; }
+  button {
+    border: 0; border-radius: 999px; padding: 6px 10px;
+    background: rgba(255,255,255,0.12); color: #fff;
+    font-size: 12px; font-weight: 600;
+  }
+  button.active { background: #3b82f6; }
+  #showBtn {
+    position: fixed; top: 10px; right: 10px; z-index: 11;
+    display: none; opacity: 0.45;
+  }
+  #padHint {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    color: rgba(255,255,255,0.22); font-size: 18px; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="padHint">PAD ONLY — DRAW HERE (0% VIDEO CPU)</div>
+</div>
+<div id="bar">
+  <span id="stats">connecting...</span>
+  <button id="btnFs">Full</button>
+  <button id="btnPad">Pad</button>
+  <button id="btnPress" class="active">Pressure</button>
+  <button id="btnPause">Pause</button>
+  <button id="btnHide">Hide</button>
+</div>
+<button id="showBtn">HUD</button>
+
+<script>
+(() => {
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d', { alpha: false, desynchronized: true });
+  const statsEl = document.getElementById('stats');
+  const bar = document.getElementById('bar');
+  const showBtn = document.getElementById('showBtn');
+  const padHint = document.getElementById('padHint');
+
+  const btnFs = document.getElementById('btnFs');
+  const btnPad = document.getElementById('btnPad');
+  const btnPress = document.getElementById('btnPress');
+  const btnPause = document.getElementById('btnPause');
+  const btnHide = document.getElementById('btnHide');
+
+  let ws = null;
+  let padOnly = false;
+  let paused = false;
+  let simPressure = true;
+  let wakeLock = null;
+  let activeCodec = '';
+
+  // JPEG state
+  let decodingJpeg = false;
+  let pendingJpeg = null;
+
+  // WebCodecs H.264 hardware decoder state
+  let decoder = null;
+  let waitKey = true;
+  let tsCounter = 0;
+
+  let frameCount = 0, byteCount = 0, lastStatTs = performance.now();
+  let rttMs = 0, lastMoveTs = 0;
+
+  function initDecoder() {
+    if (!('VideoDecoder' in window)) return null;
+    try {
+      const dec = new VideoDecoder({
+        output: (frame) => {
+          if (!padOnly) {
+            if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) {
+              cv.width = frame.displayWidth;
+              cv.height = frame.displayHeight;
+            }
+            ctx.drawImage(frame, 0, 0);
+            frameCount++;
+          }
+          frame.close();
+        },
+        error: () => {
+          waitKey = true;
+          try { dec.reset(); dec.configure(decoderConfig()); } catch {}
+        },
+      });
+      dec.configure(decoderConfig());
+      waitKey = true;
+      return dec;
+    } catch {
+      return null;
+    }
+  }
+
+  function decoderConfig() {
+    return {
+      codec: 'avc1.42E028', // Constrained Baseline Level 4.0 (Annex-B)
+      optimizeForLatency: true,
+      hardwareAcceleration: 'prefer-hardware',
+    };
+  }
+
+  async function requestWake() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch {}
+  }
+
+  function sendControl(cmd, arg) {
+    if (ws && ws.readyState === 1) {
+      ws.send(new Uint8Array([0x03, cmd, arg]));
+    }
+  }
+
+  function sendPing() {
+    if (ws && ws.readyState === 1) {
+      const buf = new ArrayBuffer(9);
+      const dv = new DataView(buf);
+      dv.setUint8(0, 0x02);
+      const now = Math.round(performance.now() * 1000);
+      dv.setUint32(1, now >>> 0, true);
+      dv.setUint32(5, Math.floor(now / 4294967296) >>> 0, true);
+      ws.send(buf);
+    }
+  }
+
+  async function pumpJpeg() {
+    if (decodingJpeg || !pendingJpeg || padOnly) return;
+    decodingJpeg = true;
+    const blob = pendingJpeg;
+    pendingJpeg = null;
+    try {
+      const bmp = await createImageBitmap(blob);
+      if (cv.width !== bmp.width || cv.height !== bmp.height) {
+        cv.width = bmp.width;
+        cv.height = bmp.height;
+      }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      frameCount++;
+    } catch {}
+    decodingJpeg = false;
+    if (pendingJpeg) pumpJpeg();
+  }
+
+  function handleH264(u8) {
+    activeCodec = 'H264';
+    const isKey = u8[1] === 1;
+    const payload = u8.subarray(2);
+    byteCount += payload.byteLength;
+
+    if (!decoder) {
+      decoder = initDecoder();
+      if (!decoder) {
+        statsEl.textContent = 'WebCodecs unavailable (use --codec jpeg)';
+        return;
+      }
+    }
+    if (padOnly) return;
+    if (waitKey && !isKey) return;
+    waitKey = false;
+
+    try {
+      // Keep decoder queue tight for minimum latency.
+      if (decoder.decodeQueueSize > 4 && !isKey) return;
+      tsCounter += 16667;
+      decoder.decode(new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: tsCounter,
+        data: payload,
+      }));
+    } catch {
+      waitKey = true;
+    }
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      waitKey = true;
+      statsEl.textContent = 'connected';
+      requestWake();
+      sendPing();
+    };
+
+    ws.onmessage = (ev) => {
+      const data = ev.data;
+      if (!(data instanceof ArrayBuffer) || data.byteLength < 2) return;
+      const u8 = new Uint8Array(data);
+      const tag = u8[0];
+
+      if (tag === 0x10) {
+        handleH264(u8);
+      } else if (tag === 0x01) {
+        activeCodec = 'JPEG';
+        byteCount += u8.byteLength - 1;
+        pendingJpeg = new Blob([u8.subarray(1)], { type: 'image/jpeg' });
+        pumpJpeg();
+      } else if (tag === 0x02 && u8.byteLength >= 9) {
+        const dv = new DataView(data);
+        const sent = dv.getUint32(1, true) + dv.getUint32(5, true) * 4294967296;
+        rttMs = Math.max(0, (performance.now() * 1000 - sent) / 1000);
+      }
+    };
+
+    ws.onclose = () => {
+      statsEl.textContent = 'reconnecting...';
+      setTimeout(connect, 600);
+    };
+  }
+
+  setInterval(() => {
+    const now = performance.now();
+    const dt = (now - lastStatTs) / 1000;
+    if (dt >= 0.5) {
+      const fps = frameCount / dt;
+      const mbps = (byteCount * 8) / (dt * 1_000_000);
+      statsEl.textContent = padOnly
+        ? `PAD | ${rttMs.toFixed(1)} ms`
+        : `${activeCodec || '...'} ${fps.toFixed(0)} fps | ${rttMs.toFixed(1)} ms | ${mbps.toFixed(1)} Mbps`;
+      frameCount = 0; byteCount = 0; lastStatTs = now;
+    }
+    sendPing();
+  }, 500);
+
+  function mapCoords(e) {
+    const r = cv.getBoundingClientRect();
+    let x0 = r.left, y0 = r.top, w = r.width, h = r.height;
+    if (!padOnly && cv.width > 0 && cv.height > 0) {
+      const imgAspect = cv.width / cv.height;
+      const boxAspect = r.width / r.height;
+      if (boxAspect > imgAspect) {
+        w = r.height * imgAspect;
+        x0 = r.left + (r.width - w) * 0.5;
+      } else {
+        h = r.width / imgAspect;
+        y0 = r.top + (r.height - h) * 0.5;
+      }
+    }
+    const nx = Math.min(1, Math.max(0, (e.clientX - x0) / w));
+    const ny = Math.min(1, Math.max(0, (e.clientY - y0) / h));
+    return [Math.round(nx * 65535), Math.round(ny * 65535)];
+  }
+
+  function sendInput(action, e) {
+    if (!ws || ws.readyState !== 1) return;
+    if (e.pointerType === 'touch' && (e.width > 60 || e.height > 60)) return;
+    const now = performance.now();
+    const dtUs = Math.min(65535, Math.max(0, Math.round((now - lastMoveTs) * 1000)));
+    lastMoveTs = now;
+    const [x, y] = mapCoords(e);
+    const tool = e.pointerType === 'pen' ? 1 : 0;
+    const flags = simPressure ? 1 : 0;
+    const p = Math.round(Math.min(1, Math.max(0, e.pressure || 0.6)) * 65535);
+
+    const buf = new ArrayBuffer(13);
+    const dv = new DataView(buf);
+    dv.setUint8(0, 0x30);
+    dv.setUint8(1, e.pointerId & 0xFF);
+    dv.setUint8(2, action);
+    dv.setUint8(3, tool);
+    dv.setUint8(4, flags);
+    dv.setUint16(5, x, true);
+    dv.setUint16(7, y, true);
+    dv.setUint16(9, p, true);
+    dv.setUint16(11, dtUs, true);
+    ws.send(buf);
+  }
+
+  cv.addEventListener('pointerdown', (e) => {
+    requestWake();
+    cv.setPointerCapture(e.pointerId);
+    sendInput(0, e);
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (e.buttons > 0 || e.pressure > 0) sendInput(1, e);
+  });
+  cv.addEventListener('pointerup', (e) => sendInput(2, e));
+  cv.addEventListener('pointercancel', (e) => sendInput(3, e));
+
+  btnFs.onclick = async () => {
+    requestWake();
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      await document.exitFullscreen().catch(() => {});
+    }
+  };
+  btnPad.onclick = () => {
+    padOnly = !padOnly;
+    btnPad.classList.toggle('active', padOnly);
+    padHint.style.display = padOnly ? 'flex' : 'none';
+    if (padOnly) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, cv.width || 1, cv.height || 1);
+      sendControl(1, 2);
+    } else {
+      waitKey = true;
+      sendControl(1, 0);
+    }
+  };
+  btnPress.onclick = () => {
+    simPressure = !simPressure;
+    btnPress.classList.toggle('active', simPressure);
+  };
+  btnPause.onclick = () => {
+    paused = !paused;
+    btnPause.classList.toggle('active', paused);
+    sendControl(paused ? 2 : 3, 0);
+  };
+  btnHide.onclick = () => {
+    bar.classList.add('hidden');
+    showBtn.style.display = 'block';
+  };
+  showBtn.onclick = () => {
+    bar.classList.remove('hidden');
+    showBtn.style.display = 'none';
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      sendControl(2, 0);
+    } else {
+      requestWake();
+      if (!paused) {
+        waitKey = true;
+        sendControl(3, 0);
+      }
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+[package]
+name = "screen_proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "screen_proto"
+path = "src/lib.rs"
