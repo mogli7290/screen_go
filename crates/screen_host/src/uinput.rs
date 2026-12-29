@@ -136,7 +136,6 @@ impl UInputStylus {
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_KEY as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_ABS as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_EVBIT, EV_REL as libc_int))?;
-            check_ioctl(ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT))?;
 
             check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_TOOL_PEN as libc_int))?;
             check_ioctl(ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH as libc_int))?;
