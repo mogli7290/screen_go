@@ -222,9 +222,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         drainThread = Thread {
             while (!drainStop.get()) {
                 try {
-                    val outIdx = c.dequeueOutputBuffer(info, 10000)
-                    if (outIdx >= 0) {
+                    var outIdx = c.dequeueOutputBuffer(info, 1000)
+                    while (outIdx >= 0) {
                         c.releaseOutputBuffer(outIdx, true)
+                        outIdx = c.dequeueOutputBuffer(info, 0)
+                    }
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        // format changed, continue
                     }
                 } catch (_: Exception) {
                     break
